@@ -360,7 +360,7 @@ public struct PrintComposerView: View {
             Text(text)
                 .font(.caption.weight(.semibold))
         }
-        .foregroundStyle(isActive ? .blue : .primary)
+        .foregroundStyle(isActive ? Color.blue : Color.primary)
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
         .liquidGlassSurface(cornerRadius: 16, interactive: true, tint: isActive ? .blue : nil)
@@ -435,7 +435,7 @@ public struct PrintComposerView: View {
     private func feedbackBanner(message: String, isError: Bool) -> some View {
         HStack(spacing: 10) {
             Image(systemName: isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                .foregroundStyle(isError ? .red : .green)
+                .foregroundStyle(isError ? Color.red : Color.green)
             Text(message)
                 .font(.caption)
                 .foregroundStyle(.primary)

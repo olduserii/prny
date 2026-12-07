@@ -15,11 +15,12 @@ public struct GlassSurfaceModifier: ViewModifier {
         self.tintColor = tintColor
     }
 
+    @ViewBuilder
     public func body(content: Content) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            let baseGlass: Glass = isInteractive ? .regular.interactive() : .regular
+            let baseGlass: Glass = isInteractive ? Glass.regular.interactive() : Glass.regular
             let styledGlass: Glass = tintColor.map { baseGlass.tint($0.opacity(0.22)) } ?? baseGlass
             content
                 .glassEffect(styledGlass, in: shape)
@@ -180,7 +181,7 @@ public struct InkTankGaugeView: View {
 
                 Text(tank.formattedPercentage)
                     .font(.caption2.monospacedDigit())
-                    .foregroundStyle(tank.isLow ? .orange : .secondary)
+                    .foregroundStyle(tank.isLow ? Color.orange : Color.secondary)
             }
         }
         .frame(maxWidth: .infinity)

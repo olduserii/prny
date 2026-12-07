@@ -384,7 +384,7 @@ public struct PrinterDashboardView: View {
                 HStack(spacing: 12) {
                     Image(systemName: job.status.symbolName)
                         .font(.title3)
-                        .foregroundStyle(job.status == .completed ? .green : (job.status == .failed ? .red : .secondary))
+                        .foregroundStyle(job.status == .completed ? Color.green : (job.status == .failed ? Color.red : Color.secondary))
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(job.title)

@@ -56,13 +56,14 @@ private struct DocumentCameraRepresentable: UIViewControllerRepresentable {
 
     func updateUIViewController(_ uiViewController: VNDocumentCameraViewController, context: Context) {}
 
+    @MainActor
     final class Coordinator: NSObject, VNDocumentCameraViewControllerDelegate {
-        private let onScanCompleted: @MainActor ([UIImage]) -> Void
-        private let onCancel: @MainActor () -> Void
+        private let onScanCompleted: ([UIImage]) -> Void
+        private let onCancel: () -> Void
 
         init(
-            onScanCompleted: @escaping @MainActor ([UIImage]) -> Void,
-            onCancel: @escaping @MainActor () -> Void
+            onScanCompleted: @escaping ([UIImage]) -> Void,
+            onCancel: @escaping () -> Void
         ) {
             self.onScanCompleted = onScanCompleted
             self.onCancel = onCancel

@@ -121,7 +121,7 @@ public struct PrinterDiscoverySheet: View {
                         .frame(width: 46, height: 46)
                     Image(systemName: device.isEpsonL3250 ? "printer.filled.and.paper" : "printer")
                         .font(.title3.weight(.semibold))
-                        .foregroundStyle(device.isEpsonL3250 ? .blue : .primary)
+                        .foregroundStyle(device.isEpsonL3250 ? Color.blue : Color.primary)
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
@@ -228,7 +228,7 @@ public struct PrinterDiscoverySheet: View {
 
                     Text(probe.diagnosticMessage)
                         .font(.caption)
-                        .foregroundStyle(probe.isPrintable ? .green : .orange)
+                        .foregroundStyle(probe.isPrintable ? Color.green : Color.orange)
                 }
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)

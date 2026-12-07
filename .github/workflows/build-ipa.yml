@@ -35,6 +35,8 @@ jobs:
 
       - name: Build unsigned Release app for iOS (iphoneos)
         run: |
+          set -o pipefail
+          mkdir -p build
           xcodebuild \
             -project EcoPrintL3250.xcodeproj \
             -scheme EcoPrintL3250 \
@@ -46,7 +48,13 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             DEVELOPMENT_TEAM="" \
-            clean build
+            clean build 2>&1 | tee build/xcodebuild.log || {
+              echo "### Xcode Build Errors" >> "$GITHUB_STEP_SUMMARY"
+              echo '```' >> "$GITHUB_STEP_SUMMARY"
+              grep -E "(error:|fatal error:|BUILD FAILED)" build/xcodebuild.log | tail -n 60 >> "$GITHUB_STEP_SUMMARY" || true
+              echo '```' >> "$GITHUB_STEP_SUMMARY"
+              exit 65
+            }
 
       - name: Package Payload/EcoPrintL3250.app into EcoPrintL3250.ipa
         run: |

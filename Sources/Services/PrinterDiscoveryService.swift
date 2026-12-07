@@ -3,7 +3,7 @@ import Foundation
 import Network
 
 /// Thread-safe single-shot wrapper around CheckedContinuation for Network.framework callbacks under Swift 6 strict concurrency.
-public final class OneShotContinuation<Value: Sendable>: @unchecked Sendable {
+public final class OneShotContinuation<Value>: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Value, Never>?
 
@@ -20,7 +20,7 @@ public final class OneShotContinuation<Value: Sendable>: @unchecked Sendable {
     }
 }
 
-public final class OneShotThrowingContinuation<Value: Sendable>: @unchecked Sendable {
+public final class OneShotThrowingContinuation<Value>: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Value, Error>?
 
@@ -166,6 +166,11 @@ public actor PrinterDiscoveryService {
 
     // MARK: - Bonjour Resolution
 
+    private struct ResolvedHostPort: Sendable {
+        let ipAddress: String
+        let port: UInt16
+    }
+
     private static func resolveBonjourEndpoint(
         endpoint: NWEndpoint,
         serviceName: String,
@@ -176,8 +181,8 @@ public actor PrinterDiscoveryService {
         let connection = NWConnection(to: endpoint, using: .tcp)
         let queue = DispatchQueue(label: "com.ecoprint.l3250.resolve.\(UUID().uuidString)")
 
-        let resolvedHostPort: (String, UInt16)? = await withCheckedContinuation { continuation in
-            let box = OneShotContinuation<(String, UInt16)?>(continuation)
+        let resolvedHostPort: ResolvedHostPort? = await withCheckedContinuation { continuation in
+            let box = OneShotContinuation<ResolvedHostPort?>(continuation)
 
             let timeoutTask = Task {
                 try? await Task.sleep(for: .seconds(2.5))
@@ -204,9 +209,11 @@ public actor PrinterDiscoveryService {
             connection.start(queue: queue)
         }
 
-        guard let (ipAddress, port) = resolvedHostPort, !ipAddress.isEmpty else {
+        guard let resolvedHostPort, !resolvedHostPort.ipAddress.isEmpty else {
             return nil
         }
+        let ipAddress = resolvedHostPort.ipAddress
+        let port = resolvedHostPort.port
 
         let modelFromTXT = txtRecord["ty"]
             ?? txtRecord["usb_MDL"]
@@ -237,24 +244,24 @@ public actor PrinterDiscoveryService {
         )
     }
 
-    private static func extractHostAndPort(from endpoint: NWEndpoint?) -> (String, UInt16)? {
+    private static func extractHostAndPort(from endpoint: NWEndpoint?) -> ResolvedHostPort? {
         guard case let .hostPort(host, port) = endpoint else { return nil }
         switch host {
         case .ipv4(let ipv4):
             let bytes = Array(ipv4.rawValue)
             guard bytes.count == 4 else { return nil }
             let ipString = "\(bytes[0]).\(bytes[1]).\(bytes[2]).\(bytes[3])"
-            return (ipString, port.rawValue)
+            return ResolvedHostPort(ipAddress: ipString, port: port.rawValue)
         case .ipv6(let ipv6):
             let raw = ipv6.debugDescription
             let cleaned = raw.components(separatedBy: "%").first ?? raw
             // Handle IPv4-mapped IPv6 addresses like ::ffff:192.168.1.50
             if cleaned.lowercased().hasPrefix("::ffff:") {
-                return (String(cleaned.dropFirst(7)), port.rawValue)
+                return ResolvedHostPort(ipAddress: String(cleaned.dropFirst(7)), port: port.rawValue)
             }
-            return (cleaned, port.rawValue)
+            return ResolvedHostPort(ipAddress: cleaned, port: port.rawValue)
         case .name(let hostName, _):
-            return (hostName, port.rawValue)
+            return ResolvedHostPort(ipAddress: hostName, port: port.rawValue)
         @unknown default:
             return nil
         }
