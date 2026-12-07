@@ -58,12 +58,12 @@ public struct PrintPreviewCanvas: View {
                     .animation(.spring(response: 0.32, dampingFraction: 0.84), value: sheetAspect)
                     .animation(.spring(response: 0.28, dampingFraction: 0.85), value: viewModel.settings.borderless)
                     .gesture(
-                        MagnificationGesture()
+                        MagnifyGesture()
                             .updating($gestureZoom) { value, state, _ in
-                                state = value
+                                state = value.magnification
                             }
                             .onEnded { value in
-                                zoomScale = max(1.0, min(3.0, zoomScale * value))
+                                zoomScale = max(1.0, min(3.0, zoomScale * value.magnification))
                             }
                     )
                     .onTapGesture(count: 2) {

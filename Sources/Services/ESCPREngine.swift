@@ -49,17 +49,19 @@ public actor ESCPREngine {
         let jobStream = buildESCPJobBuffer(pages: pages, settings: settings)
         let totalBytes = Int64(jobStream.count)
 
-        let connection = NWConnection(
-            host: NWEndpoint.Host(printer.ipAddress),
-            port: nwPort,
-            using: .tcp
+        let connBox = SendableNWConnectionBox(
+            NWConnection(
+                host: NWEndpoint.Host(printer.ipAddress),
+                port: nwPort,
+                using: .tcp
+            )
         )
 
         defer {
-            connection.cancel()
+            connBox.cancel()
         }
 
-        try await connect(connection: connection, timeoutSeconds: 8.0)
+        try await connect(connBox: connBox, timeoutSeconds: 8.0)
 
         var offset = 0
         let totalCount = jobStream.count
@@ -70,7 +72,7 @@ public actor ESCPREngine {
             let end = min(offset + chunkSize, totalCount)
             let chunk = jobStream.subdata(in: offset..<end)
 
-            try await sendChunk(chunk, over: connection)
+            try await sendChunk(chunk, over: connBox)
             offset = end
 
             let fraction = Double(offset) / Double(max(1, totalCount))
@@ -184,17 +186,17 @@ public actor ESCPREngine {
 
     // MARK: - NWConnection Async Helpers
 
-    private func connect(connection: NWConnection, timeoutSeconds: Double) async throws {
+    private func connect(connBox: SendableNWConnectionBox, timeoutSeconds: Double) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             let box = OneShotThrowingContinuation<Void>(continuation)
 
             let timeoutTask = Task {
                 try? await Task.sleep(for: .milliseconds(Int(timeoutSeconds * 1000)))
-                connection.cancel()
+                connBox.cancel()
                 box.resume(throwing: ESCPRError.connectionFailed("Истекло время ожидания ответа от порта 9100"))
             }
 
-            connection.stateUpdateHandler = { state in
+            connBox.connection.stateUpdateHandler = { @Sendable state in
                 switch state {
                 case .ready:
                     timeoutTask.cancel()
@@ -210,14 +212,14 @@ public actor ESCPREngine {
                 }
             }
 
-            connection.start(queue: socketQueue)
+            connBox.connection.start(queue: socketQueue)
         }
     }
 
-    private func sendChunk(_ data: Data, over connection: NWConnection) async throws {
+    private func sendChunk(_ data: Data, over connBox: SendableNWConnectionBox) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             let box = OneShotThrowingContinuation<Void>(continuation)
-            connection.send(content: data, completion: .contentProcessed { error in
+            connBox.connection.send(content: data, completion: .contentProcessed { error in
                 if let error {
                     box.resume(throwing: ESCPRError.sendFailed(error.localizedDescription))
                 } else {

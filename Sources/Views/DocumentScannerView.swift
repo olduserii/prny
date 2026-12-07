@@ -3,19 +3,20 @@ import UIKit
 import VisionKit
 
 /// Native VisionKit document camera scanner wrapped cleanly for SwiftUI & Swift 6 strict concurrency.
+/// Emits JPEG `[Data]` across isolation boundaries so non-Sendable `UIImage` never crosses actors.
 public struct DocumentScannerView: View {
-    public let onScanCompleted: ([UIImage]) -> Void
+    public let onScanCompleted: ([Data]) -> Void
     @Environment(\.dismiss) private var dismiss
 
-    public init(onScanCompleted: @escaping ([UIImage]) -> Void) {
+    public init(onScanCompleted: @escaping ([Data]) -> Void) {
         self.onScanCompleted = onScanCompleted
     }
 
     public var body: some View {
         if VNDocumentCameraViewController.isSupported {
             DocumentCameraRepresentable(
-                onScanCompleted: { images in
-                    onScanCompleted(images)
+                onScanCompleted: { scannedData in
+                    onScanCompleted(scannedData)
                     dismiss()
                 },
                 onCancel: {
@@ -41,7 +42,7 @@ public struct DocumentScannerView: View {
 }
 
 private struct DocumentCameraRepresentable: UIViewControllerRepresentable {
-    let onScanCompleted: ([UIImage]) -> Void
+    let onScanCompleted: ([Data]) -> Void
     let onCancel: () -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -58,11 +59,11 @@ private struct DocumentCameraRepresentable: UIViewControllerRepresentable {
 
     @MainActor
     final class Coordinator: NSObject, VNDocumentCameraViewControllerDelegate {
-        private let onScanCompleted: ([UIImage]) -> Void
+        private let onScanCompleted: ([Data]) -> Void
         private let onCancel: () -> Void
 
         init(
-            onScanCompleted: @escaping ([UIImage]) -> Void,
+            onScanCompleted: @escaping ([Data]) -> Void,
             onCancel: @escaping () -> Void
         ) {
             self.onScanCompleted = onScanCompleted
@@ -73,14 +74,17 @@ private struct DocumentCameraRepresentable: UIViewControllerRepresentable {
             _ controller: VNDocumentCameraViewController,
             didFinishWith scan: VNDocumentCameraScan
         ) {
-            var scannedPages: [UIImage] = []
-            scannedPages.reserveCapacity(scan.pageCount)
+            var scannedJPEGData: [Data] = []
+            scannedJPEGData.reserveCapacity(scan.pageCount)
             for idx in 0..<scan.pageCount {
-                scannedPages.append(scan.imageOfPage(at: idx))
+                let pageImage = scan.imageOfPage(at: idx)
+                if let jpeg = pageImage.jpegData(compressionQuality: 0.92) {
+                    scannedJPEGData.append(jpeg)
+                }
             }
-            let pagesSnapshot = scannedPages
+            let sendablePages = scannedJPEGData
             Task { @MainActor in
-                self.onScanCompleted(pagesSnapshot)
+                self.onScanCompleted(sendablePages)
             }
         }
 

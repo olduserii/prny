@@ -45,6 +45,19 @@ public final class OneShotThrowingContinuation<Value>: @unchecked Sendable {
     }
 }
 
+/// Thread-safe box allowing NWConnection lifecycle control inside Swift 6 @Sendable closures.
+public final class SendableNWConnectionBox: @unchecked Sendable {
+    public let connection: NWConnection
+
+    public init(_ connection: NWConnection) {
+        self.connection = connection
+    }
+
+    public func cancel() {
+        connection.cancel()
+    }
+}
+
 public actor PrinterDiscoveryService {
     public static let bonjourServiceTypes: [String] = [
         "_ipp._tcp",
@@ -72,7 +85,7 @@ public actor PrinterDiscoveryService {
                 parameters.includePeerToPeer = true
                 let browser = NWBrowser(for: descriptor, using: parameters)
 
-                browser.browseResultsChangedHandler = { results, _ in
+                browser.browseResultsChangedHandler = { @Sendable results, _ in
                     for result in results {
                         guard case let .service(name, type, domain, _) = result.endpoint else { continue }
 
@@ -93,14 +106,16 @@ public actor PrinterDiscoveryService {
                             }
                         }
 
-                        let endpoint = result.endpoint
+                        let capturedName = name
+                        let capturedType = type
+                        let capturedDomain = domain
+                        let capturedTXT = txtDict
                         Task {
                             if let resolved = await Self.resolveBonjourEndpoint(
-                                endpoint: endpoint,
-                                serviceName: name,
-                                serviceType: type,
-                                domain: domain,
-                                txtRecord: txtDict
+                                serviceName: capturedName,
+                                serviceType: capturedType,
+                                domain: capturedDomain,
+                                txtRecord: capturedTXT
                             ) {
                                 streamBox.yield(resolved)
                             }
@@ -172,13 +187,13 @@ public actor PrinterDiscoveryService {
     }
 
     private static func resolveBonjourEndpoint(
-        endpoint: NWEndpoint,
         serviceName: String,
         serviceType: String,
         domain: String,
         txtRecord: [String: String]
     ) async -> PrinterDevice? {
-        let connection = NWConnection(to: endpoint, using: .tcp)
+        let endpoint = NWEndpoint.service(name: serviceName, type: serviceType, domain: domain, interface: nil)
+        let connBox = SendableNWConnectionBox(NWConnection(to: endpoint, using: .tcp))
         let queue = DispatchQueue(label: "com.ecoprint.l3250.resolve.\(UUID().uuidString)")
 
         let resolvedHostPort: ResolvedHostPort? = await withCheckedContinuation { continuation in
@@ -186,27 +201,27 @@ public actor PrinterDiscoveryService {
 
             let timeoutTask = Task {
                 try? await Task.sleep(for: .seconds(2.5))
-                connection.cancel()
+                connBox.cancel()
                 box.resume(returning: nil)
             }
 
-            connection.stateUpdateHandler = { state in
+            connBox.connection.stateUpdateHandler = { @Sendable state in
                 switch state {
                 case .ready:
                     timeoutTask.cancel()
-                    let extracted = extractHostAndPort(from: connection.currentPath?.remoteEndpoint)
-                    connection.cancel()
+                    let extracted = Self.extractHostAndPort(from: connBox.connection.currentPath?.remoteEndpoint)
+                    connBox.cancel()
                     box.resume(returning: extracted)
                 case .failed, .cancelled:
                     timeoutTask.cancel()
-                    connection.cancel()
+                    connBox.cancel()
                     box.resume(returning: nil)
                 default:
                     break
                 }
             }
 
-            connection.start(queue: queue)
+            connBox.connection.start(queue: queue)
         }
 
         guard let resolvedHostPort, !resolvedHostPort.ipAddress.isEmpty else {
@@ -451,7 +466,7 @@ public actor PrinterDiscoveryService {
             return PortProbeOutcome(isOpen: false, localNetworkDenied: false)
         }
 
-        let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp)
+        let connBox = SendableNWConnectionBox(NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp))
         let queue = DispatchQueue(label: "com.ecoprint.l3250.probe.\(port).\(UUID().uuidString)")
 
         return await withCheckedContinuation { continuation in
@@ -459,26 +474,26 @@ public actor PrinterDiscoveryService {
 
             let timeoutTask = Task {
                 try? await Task.sleep(for: .milliseconds(Int(timeoutSeconds * 1000)))
-                connection.cancel()
+                connBox.cancel()
                 box.resume(returning: PortProbeOutcome(isOpen: false, localNetworkDenied: false))
             }
 
-            connection.stateUpdateHandler = { state in
+            connBox.connection.stateUpdateHandler = { @Sendable state in
                 switch state {
                 case .ready:
                     timeoutTask.cancel()
-                    connection.cancel()
+                    connBox.cancel()
                     box.resume(returning: PortProbeOutcome(isOpen: true, localNetworkDenied: false))
                 case .waiting(let error):
-                    if isLocalNetworkPolicyError(error) {
+                    if Self.isLocalNetworkPolicyError(error) {
                         timeoutTask.cancel()
-                        connection.cancel()
+                        connBox.cancel()
                         box.resume(returning: PortProbeOutcome(isOpen: false, localNetworkDenied: true))
                     }
                 case .failed(let error):
                     timeoutTask.cancel()
-                    connection.cancel()
-                    box.resume(returning: PortProbeOutcome(isOpen: false, localNetworkDenied: isLocalNetworkPolicyError(error)))
+                    connBox.cancel()
+                    box.resume(returning: PortProbeOutcome(isOpen: false, localNetworkDenied: Self.isLocalNetworkPolicyError(error)))
                 case .cancelled:
                     timeoutTask.cancel()
                     box.resume(returning: PortProbeOutcome(isOpen: false, localNetworkDenied: false))
@@ -487,7 +502,7 @@ public actor PrinterDiscoveryService {
                 }
             }
 
-            connection.start(queue: queue)
+            connBox.connection.start(queue: queue)
         }
     }
 

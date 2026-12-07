@@ -6,6 +6,10 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+private struct UncheckedSendableBox<Value>: @unchecked Sendable {
+    let value: Value
+}
+
 @Observable
 @MainActor
 public final class PrintComposerViewModel {
@@ -14,6 +18,7 @@ public final class PrintComposerViewModel {
     public var sourceKind: PrintSourceKind = .photo
     public var sourceTitle: String = ""
     public var images: [UIImage] = []
+    public var imageDataList: [Data] = []
     public var pdfURL: URL?
     public var pdfPageCount: Int = 0
     public var plainText: String?
@@ -50,15 +55,15 @@ public final class PrintComposerViewModel {
     // MARK: - Computed Properties
 
     public var hasContent: Bool {
-        !images.isEmpty || pdfURL != nil || (plainText != nil && !(plainText?.isEmpty ?? true))
+        !imageDataList.isEmpty || pdfURL != nil || (plainText != nil && !(plainText?.isEmpty ?? true))
     }
 
     public var currentRenderInput: PrintRenderInput? {
         if let pdfURL {
             return .pdfFile(pdfURL)
         }
-        if !images.isEmpty {
-            return .images(images)
+        if !imageDataList.isEmpty {
+            return .imageData(imageDataList)
         }
         if let plainText, !plainText.isEmpty {
             return .plainText(plainText)
@@ -84,8 +89,8 @@ public final class PrintComposerViewModel {
 
     public var currentSheetIsLandscape: Bool {
         switch currentRenderInput {
-        case .images(let imgs):
-            if settings.photosPerSheet == .one, let first = imgs.first {
+        case .imageData:
+            if settings.photosPerSheet == .one, let first = images.first {
                 return settings.isLandscape(forContentSize: first.size)
             }
             return settings.orientation == .landscape
@@ -110,35 +115,60 @@ public final class PrintComposerViewModel {
     public func loadPhotos(_ pickerItems: [PhotosPickerItem]) async {
         guard !pickerItems.isEmpty else { return }
         importErrorMessage = nil
-        var loaded: [UIImage] = []
 
-        for item in pickerItems {
-            if let data = try? await item.loadTransferable(type: Data.self),
-               let image = UIImage(data: data) {
-                loaded.append(image)
+        let itemsBox = UncheckedSendableBox(value: pickerItems)
+        let loadedData: [Data] = await Task.detached(priority: .userInitiated) {
+            var rawItems: [Data] = []
+            rawItems.reserveCapacity(itemsBox.value.count)
+            for item in itemsBox.value {
+                if let data = try? await item.loadTransferable(type: Data.self), !data.isEmpty {
+                    rawItems.append(data)
+                }
+            }
+            return rawItems
+        }.value
+
+        var validData: [Data] = []
+        var loadedImages: [UIImage] = []
+        for data in loadedData {
+            if let image = UIImage(data: data) {
+                validData.append(data)
+                loadedImages.append(image)
             }
         }
 
-        guard !loaded.isEmpty else {
+        guard !loadedImages.isEmpty else {
             importErrorMessage = "Не удалось загрузить выбранные фотографии."
             return
         }
 
         clearLoadedContent(keepSettings: true)
-        images = loaded
-        sourceKind = loaded.count > 1 && settings.photosPerSheet != .one ? .collage : .photo
-        sourceTitle = loaded.count == 1 ? "Фотография" : "Фотографии (\(loaded.count) шт.)"
+        imageDataList = validData
+        images = loadedImages
+        sourceKind = loadedImages.count > 1 && settings.photosPerSheet != .one ? .collage : .photo
+        sourceTitle = loadedImages.count == 1 ? "Фотография" : "Фотографии (\(loadedImages.count) шт.)"
         currentPreviewSheetIndex = 0
         settings.pageRangeMode = .all
         refreshPreview()
     }
 
-    public func loadScannedImages(_ scannedImages: [UIImage]) {
-        guard !scannedImages.isEmpty else { return }
+    public func loadScannedImageData(_ scannedData: [Data]) {
+        guard !scannedData.isEmpty else { return }
+        var validData: [Data] = []
+        var decodedImages: [UIImage] = []
+        for data in scannedData {
+            if let image = UIImage(data: data) {
+                validData.append(data)
+                decodedImages.append(image)
+            }
+        }
+        guard !decodedImages.isEmpty else { return }
+
         clearLoadedContent(keepSettings: true)
-        images = scannedImages
+        imageDataList = validData
+        images = decodedImages
         sourceKind = .scan
-        sourceTitle = scannedImages.count == 1 ? "Скан документа" : "Скан документа (\(scannedImages.count) стр.)"
+        sourceTitle = decodedImages.count == 1 ? "Скан документа" : "Скан документа (\(decodedImages.count) стр.)"
         settings.photosPerSheet = .one
         settings.pageRangeMode = .all
         currentPreviewSheetIndex = 0
@@ -181,6 +211,7 @@ public final class PrintComposerViewModel {
                     return
                 }
                 clearLoadedContent(keepSettings: true)
+                imageDataList = [data]
                 images = [image]
                 sourceKind = .photo
                 sourceTitle = url.deletingPathExtension().lastPathComponent
@@ -209,6 +240,7 @@ public final class PrintComposerViewModel {
 
     public func clearLoadedContent(keepSettings: Bool = true) {
         images = []
+        imageDataList = []
         pdfURL = nil
         pdfPageCount = 0
         plainText = nil
@@ -257,8 +289,8 @@ public final class PrintComposerViewModel {
             try? await Task.sleep(for: .milliseconds(60))
             guard !Task.isCancelled else { return }
 
-            let rendered = await Task.detached(priority: .userInitiated) {
-                capturedRenderer.renderPreviewSheet(
+            let renderedData = await Task.detached(priority: .userInitiated) {
+                capturedRenderer.renderPreviewSheetData(
                     input: input,
                     sheetIndex: clampedIndex,
                     settings: capturedSettings
@@ -266,7 +298,7 @@ public final class PrintComposerViewModel {
             }.value
 
             guard !Task.isCancelled, let self else { return }
-            self.previewImage = rendered
+            self.previewImage = renderedData.flatMap { UIImage(data: $0) }
             self.isRenderingPreview = false
         }
     }

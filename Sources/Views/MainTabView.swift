@@ -1,6 +1,6 @@
 import SwiftUI
 
-public enum AppTab: Hashable {
+public enum AppTab: Hashable, Sendable {
     case printer
     case compose
     case history

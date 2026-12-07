@@ -61,8 +61,8 @@ public struct PrinterDashboardView: View {
                 PrinterDiscoverySheet(printerManager: printerManager)
             }
             .sheet(isPresented: $showDocumentScanner) {
-                DocumentScannerView { scannedImages in
-                    composerViewModel.loadScannedImages(scannedImages)
+                DocumentScannerView { scannedData in
+                    composerViewModel.loadScannedImageData(scannedData)
                     hapticTrigger += 1
                     onOpenComposerTab()
                 }

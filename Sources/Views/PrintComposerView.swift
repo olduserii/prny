@@ -103,8 +103,8 @@ public struct PrintComposerView: View {
                 PrinterDiscoverySheet(printerManager: printerManager)
             }
             .sheet(isPresented: $showDocumentScanner) {
-                DocumentScannerView { images in
-                    viewModel.loadScannedImages(images)
+                DocumentScannerView { scannedData in
+                    viewModel.loadScannedImageData(scannedData)
                 }
             }
             .fileImporter(
