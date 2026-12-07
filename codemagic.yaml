@@ -1,0 +1,66 @@
+workflows:
+  ecoprint-ios-unsigned-ipa:
+    name: EcoPrint L3250 — Unsigned iOS IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+          include: true
+
+    environment:
+      xcode: latest
+      vars:
+        XCODE_PROJECT: "EcoPrintL3250.xcodeproj"
+        XCODE_SCHEME: "EcoPrintL3250"
+
+    scripts:
+      - name: Check Xcode and Swift toolchain
+        script: |
+          xcodebuild -version
+          xcrun swift --version
+
+      - name: Install XcodeGen and generate Xcode project
+        script: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen generate
+          ls -la "$XCODE_PROJECT"
+
+      - name: Build unsigned Release app for iOS (iphoneos)
+        script: |
+          set -euo pipefail
+          mkdir -p build
+          xcodebuild \
+            -project "$XCODE_PROJECT" \
+            -scheme "$XCODE_SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            clean build
+
+      - name: Package unsigned EcoPrintL3250.ipa
+        script: |
+          set -euo pipefail
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/EcoPrintL3250.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "ERROR: Built .app bundle not found at $APP_PATH"
+            exit 1
+          fi
+          rm -rf build/ipa build/ios/ipa
+          mkdir -p build/ipa/Payload build/ios/ipa
+          cp -R "$APP_PATH" build/ipa/Payload/
+          (cd build/ipa && zip -r -9 ../ios/ipa/EcoPrintL3250.ipa Payload)
+          ls -lh build/ios/ipa/EcoPrintL3250.ipa
+
+    artifacts:
+      - build/ios/ipa/*.ipa
