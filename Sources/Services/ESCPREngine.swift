@@ -145,7 +145,8 @@ public actor ESCPREngine {
                     var dsndPayload = Data(capacity: 12 + slice.count)
                     dsndPayload.append(0x02) // Compression mode 0x02 = JPEG stream
                     dsndPayload.append(settings.colorMode == .monochrome ? 0x01 : 0x03) // Channels: 1=Gray, 3=RGB
-                    dsndPayload.appendUInt16LE(UInt16(min(UInt16.max, page.pixelWidth)))
+                    let clampedWidth = UInt16(clamping: max(0, page.pixelWidth))
+                    dsndPayload.appendUInt16LE(clampedWidth)
                     dsndPayload.appendUInt32LE(UInt32(pageOffset))
                     dsndPayload.appendUInt32LE(UInt32(slice.count))
                     dsndPayload.append(slice)
