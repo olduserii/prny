@@ -29,7 +29,6 @@ targets:
       - path: Sources
         excludes:
           - "Info.plist"
-    resources:
       - path: Resources
     settings:
       base:
