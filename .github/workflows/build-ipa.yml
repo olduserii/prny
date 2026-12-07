@@ -1,0 +1,146 @@
+name: Build EcoPrint L3250 IPA
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    name: Build iOS IPA (EcoPrint L3250)
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check Xcode and Swift toolchain
+        run: |
+          xcodebuild -version
+          xcrun swift --version
+          xcodebuild -showsdks
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Generate Xcode project from project.yml
+        run: |
+          xcodegen generate
+          ls -la EcoPrintL3250.xcodeproj
+
+      - name: Build unsigned Release app for iOS (iphoneos)
+        run: |
+          xcodebuild \
+            -project EcoPrintL3250.xcodeproj \
+            -scheme EcoPrintL3250 \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            clean build
+
+      - name: Package Payload/EcoPrintL3250.app into EcoPrintL3250.ipa
+        run: |
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/EcoPrintL3250.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "ERROR: Built .app bundle not found at $APP_PATH"
+            exit 1
+          fi
+          rm -rf build/ipa EcoPrintL3250.ipa
+          mkdir -p build/ipa/Payload
+          cp -R "$APP_PATH" build/ipa/Payload/
+          cd build/ipa
+          zip -r -9 ../../EcoPrintL3250.ipa Payload
+          cd ../..
+          ls -lh EcoPrintL3250.ipa
+
+      # Optional: Automatically signs the IPA when GitHub Secrets are configured:
+      #   P12_CERTIFICATE_BASE64, P12_PASSWORD, PROVISIONING_PROFILE_BASE64,
+      #   APPLE_TEAM_ID, SIGNING_IDENTITY
+      - name: Optional — Sign IPA with P12 & Provisioning Profile Secrets
+        env:
+          P12_CERTIFICATE_BASE64: ${{ secrets.P12_CERTIFICATE_BASE64 }}
+          P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
+          PROVISIONING_PROFILE_BASE64: ${{ secrets.PROVISIONING_PROFILE_BASE64 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          SIGNING_IDENTITY: ${{ secrets.SIGNING_IDENTITY }}
+        run: |
+          if [ -z "$P12_CERTIFICATE_BASE64" ] || [ -z "$PROVISIONING_PROFILE_BASE64" ]; then
+            echo "Signing secrets not configured — keeping unsigned EcoPrintL3250.ipa for AltStore/SideStore/Sideloadly/TrollStore."
+            exit 0
+          fi
+          KEYCHAIN_PATH="$RUNNER_TEMP/ecoprint_signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(uuidgen)"
+          CERT_PATH="$RUNNER_TEMP/cert.p12"
+          PROFILE_PATH="$RUNNER_TEMP/profile.mobileprovision"
+
+          echo "$P12_CERTIFICATE_BASE64" | base64 --decode > "$CERT_PATH"
+          echo "$PROVISIONING_PROFILE_BASE64" | base64 --decode > "$PROFILE_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          PROFILE_UUID="$(/usr/libexec/PlistBuddy -c 'Print :UUID' /dev/stdin <<< "$(security cms -D -i "$PROFILE_PATH")")"
+          cp "$PROFILE_PATH" "$HOME/Library/MobileDevice/Provisioning Profiles/$PROFILE_UUID.mobileprovision"
+
+          xcodebuild \
+            -project EcoPrintL3250.xcodeproj \
+            -scheme EcoPrintL3250 \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -archivePath build/EcoPrintL3250.xcarchive \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            CODE_SIGN_IDENTITY="$SIGNING_IDENTITY" \
+            PROVISIONING_PROFILE_SPECIFIER="$PROFILE_UUID" \
+            archive
+
+          cat > build/ExportOptions.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>development</string>
+            <key>teamID</key>
+            <string>${APPLE_TEAM_ID}</string>
+            <key>signingStyle</key>
+            <string>manual</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>com.ecoprint.l3250</key>
+              <string>${PROFILE_UUID}</string>
+            </dict>
+          </dict>
+          </plist>
+          EOF
+
+          xcodebuild -exportArchive \
+            -archivePath build/EcoPrintL3250.xcarchive \
+            -exportPath build/SignedExport \
+            -exportOptionsPlist build/ExportOptions.plist
+
+          cp build/SignedExport/EcoPrintL3250.ipa EcoPrintL3250.ipa
+          security delete-keychain "$KEYCHAIN_PATH"
+
+      - name: Upload EcoPrintL3250.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: EcoPrintL3250-iOS-IPA
+          path: EcoPrintL3250.ipa
+          retention-days: 30

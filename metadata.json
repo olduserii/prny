@@ -1,0 +1,6 @@
+{
+  "name": "EcoPrint L3250",
+  "description": "Native iOS Swift 6 / SwiftUI application for direct local Wi-Fi discovery and printing to Epson EcoTank L3250 via IPP and ESC/P-R.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
