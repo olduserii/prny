@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UIKit
 
 @Observable
 @MainActor
@@ -17,6 +18,14 @@ public final class PrinterManager {
     public var isCheckingStatus: Bool = false
     public var isProbingManualIP: Bool = false
     public var statusBannerMessage: String?
+
+    // MARK: - Wi-Fi Direct State (Epson L3250 Standalone AP — 192.168.223.1)
+
+    public var wifiDirectSSID: String = ""
+    public var wifiDirectPassword: String = ""
+    public var isConnectingWiFiDirect: Bool = false
+    public var wifiDirectFeedback: String?
+    public var wifiDirectNeedsManualSettings: Bool = false
 
     public var jobHistory: [PrintJobRecord] = []
     public var activeProgress: ActivePrintProgress?
@@ -38,6 +47,8 @@ public final class PrinterManager {
         static let savedPrinters = "ecoprint.savedPrinters.v1"
         static let lastPrinterIP = "ecoprint.lastPrinterIP.v1"
         static let jobHistory = "ecoprint.jobHistory.v1"
+        static let wifiDirectSSID = "ecoprint.wifiDirect.ssid.v1"
+        static let wifiDirectPassword = "ecoprint.wifiDirect.password.v1"
     }
 
     public init() {
@@ -46,6 +57,113 @@ public final class PrinterManager {
 
     public var lastSavedIPAddress: String {
         UserDefaults.standard.string(forKey: StorageKeys.lastPrinterIP) ?? ""
+    }
+
+    // MARK: - Wi-Fi Direct (Epson L3250 Standalone Wi-Fi)
+
+    /// Checks whether the iPhone is currently connected to the Epson L3250 Wi-Fi Direct AP (`192.168.223.1`).
+    /// When detected, automatically registers and selects the printer (or refreshes its status).
+    @discardableResult
+    public func autoDetectWiFiDirectIfAvailable(forceSelect: Bool = false) async -> Bool {
+        guard let directDevice = await PrinterDiscoveryService.probeWiFiDirectPrinter(timeoutSeconds: 1.8) else {
+            return false
+        }
+
+        mergeDiscoveredDevice(directDevice)
+
+        let shouldSelect = forceSelect
+            || selectedPrinter == nil
+            || selectedPrinter?.ipAddress == WiFiDirectService.defaultEpsonIP
+            || statusSnapshot?.state == .offline
+            || statusSnapshot == nil
+
+        if shouldSelect {
+            selectedPrinter = directDevice
+            upsertSavedPrinter(directDevice)
+            persistSelectedPrinter(directDevice)
+            UserDefaults.standard.set(directDevice.ipAddress, forKey: StorageKeys.lastPrinterIP)
+            wifiDirectNeedsManualSettings = false
+            wifiDirectFeedback = "Подключено к Epson L3250 по Wi-Fi Direct (\(directDevice.ipAddress))."
+            await refreshStatus()
+        }
+
+        return true
+    }
+
+    /// Attempts to join the Epson L3250 Wi-Fi Direct network automatically via `NEHotspotConfigurationManager`
+    /// and immediately binds to `192.168.223.1`. Falls back gracefully with clipboard password copy if sideloaded.
+    public func connectToWiFiDirect(ssid: String, password: String) async -> Bool {
+        let trimmedSSID = ssid.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedPass = password.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        wifiDirectSSID = trimmedSSID
+        wifiDirectPassword = trimmedPass
+        UserDefaults.standard.set(trimmedSSID, forKey: StorageKeys.wifiDirectSSID)
+        UserDefaults.standard.set(trimmedPass, forKey: StorageKeys.wifiDirectPassword)
+
+        isConnectingWiFiDirect = true
+        wifiDirectNeedsManualSettings = false
+        wifiDirectFeedback = "Подключаемся к Wi-Fi принтера…"
+        defer { isConnectingWiFiDirect = false }
+
+        // First check if the phone is ALREADY connected to the Epson Wi-Fi Direct AP.
+        if await autoDetectWiFiDirectIfAvailable(forceSelect: true) {
+            return true
+        }
+
+        let result = await WiFiDirectService.connect(ssid: trimmedSSID, passphrase: trimmedPass)
+
+        switch result {
+        case .connected, .alreadyAssociated:
+            wifiDirectFeedback = "Wi-Fi подключён, проверяем связь с L3250 (192.168.223.1)…"
+            // Give iOS a moment to finish DHCP on the Wi-Fi Direct interface.
+            for attempt in 0..<4 {
+                if attempt > 0 {
+                    try? await Task.sleep(for: .milliseconds(900))
+                } else {
+                    try? await Task.sleep(for: .milliseconds(600))
+                }
+                if await autoDetectWiFiDirectIfAvailable(forceSelect: true) {
+                    return true
+                }
+            }
+            // Even if probe timed out briefly while waking up, bind directly to 192.168.223.1.
+            let fallbackDevice = PrinterDevice(
+                id: WiFiDirectService.defaultEpsonIP,
+                name: "Epson EcoTank L3250 (Wi-Fi Direct)",
+                model: "EPSON L3250 Series",
+                ipAddress: WiFiDirectService.defaultEpsonIP,
+                ippPort: 631,
+                rawPort: 9100,
+                httpPort: 80,
+                ippResourcePath: "/ipp/print",
+                discoverySource: .wifiDirect,
+                lastSeen: Date()
+            )
+            selectPrinter(fallbackDevice)
+            wifiDirectFeedback = "Сеть Wi-Fi Direct подключена. Принтер привязан к \(WiFiDirectService.defaultEpsonIP)."
+            return true
+
+        case .userDenied:
+            wifiDirectFeedback = "Подключение к Wi-Fi отменено пользователем."
+            return false
+
+        case .missingEntitlement(let reason):
+            if !trimmedPass.isEmpty {
+                UIPasteboard.general.string = trimmedPass
+            }
+            wifiDirectNeedsManualSettings = true
+            wifiDirectFeedback = reason
+            return false
+
+        case .failed(let message):
+            if !trimmedPass.isEmpty {
+                UIPasteboard.general.string = trimmedPass
+            }
+            wifiDirectNeedsManualSettings = true
+            wifiDirectFeedback = message
+            return false
+        }
     }
 
     // MARK: - Multi-Protocol Wi-Fi Discovery
@@ -131,16 +249,17 @@ public final class PrinterManager {
         let probe = await probeManualIP(cleanedIP)
         lastReachability = probe
 
+        let isDirect = cleanedIP == WiFiDirectService.defaultEpsonIP
         var candidate = PrinterDevice(
             id: cleanedIP,
-            name: "Epson EcoTank L3250",
+            name: isDirect ? "Epson EcoTank L3250 (Wi-Fi Direct)" : "Epson EcoTank L3250",
             model: "EPSON L3250 Series",
             ipAddress: cleanedIP,
             ippPort: 631,
             rawPort: 9100,
             httpPort: 80,
             ippResourcePath: "/ipp/print",
-            discoverySource: .manual,
+            discoverySource: isDirect ? .wifiDirect : .manual,
             lastSeen: Date()
         )
 
@@ -148,7 +267,9 @@ public final class PrinterManager {
             let snapshot = await statusService.fetchStatus(for: candidate)
             if let detectedModel = snapshot.detectedModel, !detectedModel.isEmpty {
                 candidate.model = detectedModel
-                candidate.name = detectedModel
+                if !isDirect {
+                    candidate.name = detectedModel
+                }
             }
             statusSnapshot = snapshot
         }
@@ -242,6 +363,9 @@ public final class PrinterManager {
         if let existingIndex = discoveredPrinters.firstIndex(where: { $0.ipAddress == device.ipAddress }) {
             var existing = discoveredPrinters[existingIndex]
             existing.lastSeen = Date()
+            if device.isWiFiDirect {
+                existing.discoverySource = .wifiDirect
+            }
             // Prefer Epson L3250 model names or richer TXT metadata over generic hostnames.
             if device.isEpsonL3250 && !existing.isEpsonL3250 {
                 existing.name = device.name
@@ -258,8 +382,11 @@ public final class PrinterManager {
             discoveredPrinters.append(device)
         }
 
-        // Smart sort: Epson L3250 pinned to top -> other Epson -> others alphabetically.
+        // Smart sort: Wi-Fi Direct L3250 pinned to top -> other L3250 -> other Epson -> others alphabetically.
         discoveredPrinters.sort { lhs, rhs in
+            if lhs.isWiFiDirect != rhs.isWiFiDirect {
+                return lhs.isWiFiDirect
+            }
             if lhs.isEpsonL3250 != rhs.isEpsonL3250 {
                 return lhs.isEpsonL3250
             }
@@ -293,6 +420,8 @@ public final class PrinterManager {
            let decoded = try? decoder.decode([PrintJobRecord].self, from: data) {
             jobHistory = decoded
         }
+        wifiDirectSSID = UserDefaults.standard.string(forKey: StorageKeys.wifiDirectSSID) ?? ""
+        wifiDirectPassword = UserDefaults.standard.string(forKey: StorageKeys.wifiDirectPassword) ?? ""
     }
 
     private func persistSelectedPrinter(_ printer: PrinterDevice) {

@@ -13,6 +13,9 @@ public enum IPPError: LocalizedError, Sendable {
         case .invalidEndpoint:
             return "Некорректный адрес IPP-принтера."
         case .httpFailure(let code, let details):
+            if code == 426 {
+                return "Принтер требует защищённое соединение IPPS (TLS, HTTP 426). \(details)"
+            }
             return "Ошибка HTTP \(code) при подключении по IPP: \(details)"
         case .ippStatusError(let status, let message):
             return "Принтер отклонил IPP-задание (код 0x\(String(status, radix: 16, uppercase: true))): \(message)"
@@ -44,42 +47,107 @@ public struct IPPJobResult: Sendable {
     public let statusMessage: String
 }
 
-/// Binary RFC 8010 / 8011 IPP 1.1 & 2.0 client targeting port 631 (`/ipp/print`) on Epson L3250.
+/// URLSession delegate that trusts self-signed TLS certificates ONLY for local LAN / Wi-Fi Direct
+/// printer hosts (RFC 1918, link-local, `.local`) and reports upload progress for IPP/IPPS requests.
+public final class LocalPrinterSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate, @unchecked Sendable {
+    private let totalExpected: Int64
+    private let onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
+
+    public init(
+        totalExpected: Int64 = 1,
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil
+    ) {
+        self.totalExpected = max(1, totalExpected)
+        self.onProgress = onProgress
+    }
+
+    public func urlSession(
+        _ session: URLSession,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        let host = challenge.protectionSpace.host
+        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+           let trust = challenge.protectionSpace.serverTrust,
+           Self.isLocalPrinterHost(host) {
+            completionHandler(.useCredential, URLCredential(trust: trust))
+            return
+        }
+        completionHandler(.performDefaultHandling, nil)
+    }
+
+    public func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        let host = challenge.protectionSpace.host
+        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+           let trust = challenge.protectionSpace.serverTrust,
+           Self.isLocalPrinterHost(host) {
+            completionHandler(.useCredential, URLCredential(trust: trust))
+            return
+        }
+        completionHandler(.performDefaultHandling, nil)
+    }
+
+    public func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didSendBodyData bytesSent: Int64,
+        totalBytesSent: Int64,
+        totalBytesExpectedToSend: Int64
+    ) {
+        guard let onProgress else { return }
+        let denom = totalBytesExpectedToSend > 0 ? totalBytesExpectedToSend : totalExpected
+        let fraction = min(0.98, max(0.0, Double(totalBytesSent) / Double(max(1, denom))))
+        onProgress(fraction, totalBytesSent, denom)
+    }
+
+    /// Verifies that `host` belongs to a private LAN, Epson Wi-Fi Direct (`192.168.223.1`), or `.local` mDNS domain.
+    public static func isLocalPrinterHost(_ host: String) -> Bool {
+        let lower = host.lowercased()
+        if lower == "localhost" || lower.hasSuffix(".local") {
+            return true
+        }
+        if lower.hasPrefix("192.168.") || lower.hasPrefix("10.") || lower.hasPrefix("169.254.") {
+            return true
+        }
+        let parts = lower.split(separator: ".")
+        if parts.count == 4, parts[0] == "172", let second = Int(parts[1]), (16...31).contains(second) {
+            return true
+        }
+        return false
+    }
+}
+
+/// Binary RFC 8010 / 8011 IPP/IPPS 1.1 & 2.0 client targeting port 631 (`/ipp/print`) on Epson L3250.
+/// Automatically upgrades to IPPS (HTTPS over port 631 with local self-signed TLS trust) when the
+/// Epson L3250 responds with HTTP 426 Upgrade Required.
 public actor IPPClient {
     private var nextRequestID: Int32 = 1
+    private var ippsPreferredHosts: Set<String> = []
 
     public init() {}
 
     // MARK: - Public API
 
     public func getPrinterAttributes(printer: PrinterDevice) async throws -> IPPAttributes {
-        guard let url = printer.ippEndpointURL else {
-            throw IPPError.invalidEndpoint
+        let preferTLS = ippsPreferredHosts.contains(printer.ipAddress)
+        do {
+            return try await performGetPrinterAttributes(printer: printer, useTLS: preferTLS)
+        } catch IPPError.httpFailure(426, _) where !preferTLS {
+            ippsPreferredHosts.insert(printer.ipAddress)
+            return try await performGetPrinterAttributes(printer: printer, useTLS: true)
+        } catch where !preferTLS {
+            // Some L3250 firmware resets plain HTTP on port 631 instead of returning 426; try IPPS.
+            if let result = try? await performGetPrinterAttributes(printer: printer, useTLS: true) {
+                ippsPreferredHosts.insert(printer.ipAddress)
+                return result
+            }
+            throw IPPError.networkFailure("Не удалось получить атрибуты IPP/IPPS с принтера \(printer.ipAddress).")
         }
-
-        let payload = buildGetPrinterAttributesPayload(
-            printerURI: printer.ippURI,
-            versionMajor: 2,
-            versionMinor: 0,
-            requestID: allocateRequestID()
-        )
-
-        var responseData = try await postIPP(url: url, body: payload, timeout: 6.0, onProgress: nil)
-        var parsed = try parseIPPResponse(data: responseData)
-
-        // Fallback to IPP 1.1 if printer rejects 2.0 version (0x0503 = server-error-version-not-supported).
-        if parsed.statusCode == 0x0503 {
-            let fallbackPayload = buildGetPrinterAttributesPayload(
-                printerURI: printer.ippURI,
-                versionMajor: 1,
-                versionMinor: 1,
-                requestID: allocateRequestID()
-            )
-            responseData = try await postIPP(url: url, body: fallbackPayload, timeout: 6.0, onProgress: nil)
-            parsed = try parseIPPResponse(data: responseData)
-        }
-
-        return parsed
     }
 
     public func sendPrintJob(
@@ -91,13 +159,86 @@ public actor IPPClient {
         landscape: Bool,
         onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void
     ) async throws -> IPPJobResult {
-        guard let url = printer.ippEndpointURL else {
+        let preferTLS = ippsPreferredHosts.contains(printer.ipAddress)
+
+        do {
+            return try await performSendPrintJob(
+                to: printer,
+                documentData: documentData,
+                mimeType: mimeType,
+                jobName: jobName,
+                settings: settings,
+                landscape: landscape,
+                useTLS: preferTLS,
+                onProgress: onProgress
+            )
+        } catch IPPError.httpFailure(426, _) where !preferTLS {
+            // Epson EcoTank L3250 enforces TLS (IPPS) on port 631 -> transparently upgrade to HTTPS.
+            ippsPreferredHosts.insert(printer.ipAddress)
+            return try await performSendPrintJob(
+                to: printer,
+                documentData: documentData,
+                mimeType: mimeType,
+                jobName: jobName,
+                settings: settings,
+                landscape: landscape,
+                useTLS: true,
+                onProgress: onProgress
+            )
+        }
+    }
+
+    // MARK: - Internal IPP / IPPS Flows
+
+    private func performGetPrinterAttributes(printer: PrinterDevice, useTLS: Bool) async throws -> IPPAttributes {
+        guard let url = useTLS ? printer.ippsEndpointURL : printer.ippEndpointURL else {
             throw IPPError.invalidEndpoint
         }
+        let uri = useTLS ? printer.ippsURI : printer.ippURI
+
+        let payload = buildGetPrinterAttributesPayload(
+            printerURI: uri,
+            versionMajor: 2,
+            versionMinor: 0,
+            requestID: allocateRequestID()
+        )
+
+        var responseData = try await postIPP(url: url, body: payload, timeout: 6.0, onProgress: nil)
+        var parsed = try parseIPPResponse(data: responseData)
+
+        // Fallback to IPP 1.1 if printer rejects 2.0 version (0x0503 = server-error-version-not-supported).
+        if parsed.statusCode == 0x0503 {
+            let fallbackPayload = buildGetPrinterAttributesPayload(
+                printerURI: uri,
+                versionMajor: 1,
+                versionMinor: 1,
+                requestID: allocateRequestID()
+            )
+            responseData = try await postIPP(url: url, body: fallbackPayload, timeout: 6.0, onProgress: nil)
+            parsed = try parseIPPResponse(data: responseData)
+        }
+
+        return parsed
+    }
+
+    private func performSendPrintJob(
+        to printer: PrinterDevice,
+        documentData: Data,
+        mimeType: String,
+        jobName: String,
+        settings: PrintSettings,
+        landscape: Bool,
+        useTLS: Bool,
+        onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void
+    ) async throws -> IPPJobResult {
+        guard let url = useTLS ? printer.ippsEndpointURL : printer.ippEndpointURL else {
+            throw IPPError.invalidEndpoint
+        }
+        let uri = useTLS ? printer.ippsURI : printer.ippURI
 
         let sanitizedJobName = String(jobName.prefix(80))
         let requestPayload = buildPrintJobPayload(
-            printerURI: printer.ippURI,
+            printerURI: uri,
             jobName: sanitizedJobName,
             mimeType: mimeType,
             settings: settings,
@@ -113,7 +254,7 @@ public actor IPPClient {
 
         if parsed.statusCode == 0x0503 {
             let fallbackPayload = buildPrintJobPayload(
-                printerURI: printer.ippURI,
+                printerURI: uri,
                 jobName: sanitizedJobName,
                 mimeType: mimeType,
                 settings: settings,
@@ -139,7 +280,7 @@ public actor IPPClient {
         )
     }
 
-    // MARK: - HTTP Transport
+    // MARK: - HTTP / HTTPS Transport (Wi-Fi Direct safe)
 
     private func postIPP(
         url: URL,
@@ -153,7 +294,14 @@ public actor IPPClient {
         config.timeoutIntervalForRequest = timeout
         config.timeoutIntervalForResource = max(timeout, 120)
         config.waitsForConnectivity = false
-        let session = URLSession(configuration: config)
+        // Force traffic over Wi-Fi (including Epson Wi-Fi Direct without internet, when status bar shows LTE).
+        config.allowsCellularAccess = false
+
+        let sessionDelegate = LocalPrinterSessionDelegate(
+            totalExpected: Int64(body.count),
+            onProgress: onProgress
+        )
+        let session = URLSession(configuration: config, delegate: sessionDelegate, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
 
         var request = URLRequest(url: url)
@@ -162,15 +310,17 @@ public actor IPPClient {
         request.setValue("EcoPrintL3250/1.0", forHTTPHeaderField: "User-Agent")
         request.setValue("\(body.count)", forHTTPHeaderField: "Content-Length")
 
-        let delegate = onProgress.map { IPPUploadProgressDelegate(totalExpected: Int64(body.count), onProgress: $0) }
-
         do {
-            let (data, response) = try await session.upload(for: request, from: body, delegate: delegate)
+            let (data, response) = try await session.upload(for: request, from: body)
             guard let httpResponse = response as? HTTPURLResponse else {
                 throw IPPError.invalidResponse
             }
             guard (200...299).contains(httpResponse.statusCode) else {
-                let snippet = String(data: data.prefix(200), encoding: .utf8) ?? HTTPURLResponse.localizedString(forStatusCode: httpResponse.statusCode)
+                let rawSnippet = String(data: data.prefix(200), encoding: .utf8)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let snippet = rawSnippet.isEmpty
+                    ? HTTPURLResponse.localizedString(forStatusCode: httpResponse.statusCode)
+                    : rawSnippet
                 throw IPPError.httpFailure(httpResponse.statusCode, snippet)
             }
             onProgress?(1.0, Int64(body.count), Int64(body.count))
@@ -422,28 +572,6 @@ public actor IPPClient {
         case 0x0507: return "Принтер занят, попробуйте через несколько секунд"
         default: return "Неизвестная ошибка IPP"
         }
-    }
-}
-
-private final class IPPUploadProgressDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    private let totalExpected: Int64
-    private let onProgress: @Sendable (Double, Int64, Int64) -> Void
-
-    init(totalExpected: Int64, onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void) {
-        self.totalExpected = max(1, totalExpected)
-        self.onProgress = onProgress
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        didSendBodyData bytesSent: Int64,
-        totalBytesSent: Int64,
-        totalBytesExpectedToSend: Int64
-    ) {
-        let denom = totalBytesExpectedToSend > 0 ? totalBytesExpectedToSend : totalExpected
-        let fraction = min(0.98, max(0.0, Double(totalBytesSent) / Double(max(1, denom))))
-        onProgress(fraction, totalBytesSent, denom)
     }
 }
 

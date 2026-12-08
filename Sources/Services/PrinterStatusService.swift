@@ -165,27 +165,33 @@ public actor PrinterStatusService {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 3.5
         config.timeoutIntervalForResource = 5.0
-        let session = URLSession(configuration: config)
+        config.allowsCellularAccess = false
+        let tlsDelegate = LocalPrinterSessionDelegate()
+        let session = URLSession(configuration: config, delegate: tlsDelegate, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
 
         for path in candidatePaths {
-            guard let url = URL(string: "http://\(printer.ipAddress):\(printer.httpPort)\(path)") else {
-                continue
-            }
-            var request = URLRequest(url: url)
-            request.httpMethod = "GET"
-            request.setValue("EcoPrintL3250/1.0", forHTTPHeaderField: "User-Agent")
+            let candidateURLs = [
+                URL(string: "http://\(printer.ipAddress):\(printer.httpPort)\(path)"),
+                URL(string: "https://\(printer.ipAddress)\(path)")
+            ].compactMap { $0 }
 
-            guard let (data, response) = try? await session.data(for: request),
-                  let httpResponse = response as? HTTPURLResponse,
-                  (200...299).contains(httpResponse.statusCode),
-                  let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
-                continue
-            }
+            for url in candidateURLs {
+                var request = URLRequest(url: url)
+                request.httpMethod = "GET"
+                request.setValue("EcoPrintL3250/1.0", forHTTPHeaderField: "User-Agent")
 
-            let parsed = parseEpsonHTML(html)
-            if parsed.detectedModel != nil || parsed.inkLevels.contains(where: { $0.level != nil }) || html.uppercased().contains("EPSON") {
-                return parsed
+                guard let (data, response) = try? await session.data(for: request),
+                      let httpResponse = response as? HTTPURLResponse,
+                      (200...299).contains(httpResponse.statusCode),
+                      let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
+                    continue
+                }
+
+                let parsed = parseEpsonHTML(html)
+                if parsed.detectedModel != nil || parsed.inkLevels.contains(where: { $0.level != nil }) || html.uppercased().contains("EPSON") {
+                    return parsed
+                }
             }
         }
 

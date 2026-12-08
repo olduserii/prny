@@ -1,12 +1,15 @@
 import Foundation
 
 public enum DiscoverySource: String, Codable, Sendable, Hashable {
+    case wifiDirect
     case bonjour
     case epsonUDP
     case manual
 
     public var displayBadge: String {
         switch self {
+        case .wifiDirect:
+            return "Wi-Fi Direct (192.168.223.1)"
         case .bonjour:
             return "Bonjour / mDNS"
         case .epsonUDP:
@@ -27,9 +30,9 @@ public enum ConnectionProtocol: String, Codable, Sendable, CaseIterable, Identif
     public var displayName: String {
         switch self {
         case .auto:
-            return "Авто (IPP → ESC/P-R)"
+            return "Авто (ESC/P-R → IPPS)"
         case .ipp:
-            return "Только IPP (порт 631)"
+            return "Только IPP/IPPS (порт 631)"
         case .escpr:
             return "Только ESC/P-R (порт 9100)"
         }
@@ -162,7 +165,19 @@ public struct PrinterDevice: Identifiable, Codable, Sendable, Hashable {
         URL(string: "http://\(ipAddress):\(ippPort)\(ippResourcePath)")
     }
 
+    public var ippsEndpointURL: URL? {
+        URL(string: "https://\(ipAddress):\(ippPort)\(ippResourcePath)")
+    }
+
     public var ippURI: String {
         "ipp://\(ipAddress):\(ippPort)\(ippResourcePath)"
+    }
+
+    public var ippsURI: String {
+        "ipps://\(ipAddress):\(ippPort)\(ippResourcePath)"
+    }
+
+    public var isWiFiDirect: Bool {
+        discoverySource == .wifiDirect || ipAddress == "192.168.223.1"
     }
 }

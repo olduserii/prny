@@ -136,7 +136,14 @@ public struct PrinterDashboardView: View {
                                 .font(.headline)
                                 .lineLimit(1)
 
-                            if printer.isEpsonL3250 {
+                            if printer.isWiFiDirect {
+                                Text("Wi-Fi Direct")
+                                    .font(.caption2.weight(.bold))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Color.teal.opacity(0.18), in: Capsule())
+                                    .foregroundStyle(.teal)
+                            } else if printer.isEpsonL3250 {
                                 Text("L3250")
                                     .font(.caption2.weight(.bold))
                                     .padding(.horizontal, 7)
@@ -146,7 +153,7 @@ public struct PrinterDashboardView: View {
                             }
                         }
 
-                        Text("Wi-Fi IP: \(printer.ipAddress)")
+                        Text(printer.isWiFiDirect ? "Прямой Wi-Fi L3250: \(printer.ipAddress)" : "Wi-Fi IP: \(printer.ipAddress)")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
 
@@ -209,7 +216,7 @@ public struct PrinterDashboardView: View {
                         Text("Подключите Epson EcoTank L3250")
                             .font(.headline)
                             .multilineTextAlignment(.center)
-                        Text("Прямая печать по локальному Wi-Fi через IPP и ESC/P-R — AirPrint не требуется.")
+                        Text("Работает напрямую через Wi-Fi Direct принтера (192.168.223.1) или через ваш Wi-Fi роутер — AirPrint не требуется.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -217,26 +224,42 @@ public struct PrinterDashboardView: View {
 
                     HStack(spacing: 10) {
                         Button {
-                            showDiscoverySheet = true
+                            Task {
+                                let found = await printerManager.autoDetectWiFiDirectIfAvailable(forceSelect: true)
+                                if !found {
+                                    showDiscoverySheet = true
+                                } else {
+                                    hapticTrigger += 1
+                                }
+                            }
                         } label: {
-                            Label("Найти принтер", systemImage: "magnifyingglass")
+                            Label("Wi-Fi Direct", systemImage: "dot.radiowaves.left.and.right")
                                 .font(.subheadline.weight(.semibold))
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 11)
                         }
                         .buttonStyle(.borderedProminent)
+                        .tint(.teal)
 
-                        if !printerManager.lastSavedIPAddress.isEmpty {
-                            Button {
-                                Task { await printerManager.reconnectLastPrinter() }
-                            } label: {
-                                Label(printerManager.lastSavedIPAddress, systemImage: "bolt.fill")
-                                    .font(.caption.weight(.semibold).monospacedDigit())
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 11)
-                            }
-                            .buttonStyle(.bordered)
+                        Button {
+                            showDiscoverySheet = true
+                        } label: {
+                            Label("Найти", systemImage: "magnifyingglass")
+                                .font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 11)
                         }
+                        .buttonStyle(.bordered)
+                    }
+
+                    if !printerManager.lastSavedIPAddress.isEmpty {
+                        Button {
+                            Task { await printerManager.reconnectLastPrinter() }
+                        } label: {
+                            Label("Повторить \(printerManager.lastSavedIPAddress)", systemImage: "bolt.fill")
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                        }
+                        .buttonStyle(.borderless)
                     }
                 }
                 .frame(maxWidth: .infinity)

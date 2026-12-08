@@ -375,10 +375,10 @@ public final class PrintComposerViewModel {
                 try Task.checkCancellation()
                 renderedPageCount = pages.count
 
-                // 2. Dispatch over chosen transport (Auto = IPP 631 with seamless ESC/P-R 9100 fallback).
+                // 2. Dispatch over chosen transport (Auto = direct ESC/P-R 9100 first, with seamless IPPS/IPP 631 fallback).
                 switch capturedSettings.transportProtocol {
                 case .ipp:
-                    usedProtocolName = "IPP (631)"
+                    usedProtocolName = "IPPS/IPP (631)"
                     try await sendPagesViaIPP(
                         pages: pages,
                         printer: printer,
@@ -401,8 +401,8 @@ public final class PrintComposerViewModel {
 
                 case .auto:
                     do {
-                        usedProtocolName = "IPP (631)"
-                        try await sendPagesViaIPP(
+                        usedProtocolName = "ESC/P-R (9100)"
+                        try await sendPagesViaESCPR(
                             pages: pages,
                             printer: printer,
                             jobID: jobID,
@@ -412,16 +412,16 @@ public final class PrintComposerViewModel {
                         )
                     } catch is CancellationError {
                         throw CancellationError()
-                    } catch let ippErr as IPPError {
-                        if case .cancelled = ippErr {
+                    } catch let escprErr as ESCPRError {
+                        if case .cancelled = escprErr {
                             throw CancellationError()
                         }
-                        // Seamless fallback to direct ESC/P-R over port 9100
-                        usedProtocolName = "ESC/P-R (9100)"
+                        // Seamless fallback to IPPS/IPP over port 631 (with automatic HTTP 426 -> TLS upgrade)
+                        usedProtocolName = "IPPS/IPP (631)"
                         manager.activeProgress = ActivePrintProgress(
                             jobID: jobID,
                             title: jobTitle,
-                            phase: "Переключение на ESC/P-R (9100)...",
+                            phase: "Переключение на IPPS/IPP (631)...",
                             protocolLabel: usedProtocolName,
                             progress: 0.32,
                             bytesSent: 0,
@@ -429,7 +429,7 @@ public final class PrintComposerViewModel {
                             currentPage: 1,
                             totalPages: pages.count
                         )
-                        try await sendPagesViaESCPR(
+                        try await sendPagesViaIPP(
                             pages: pages,
                             printer: printer,
                             jobID: jobID,

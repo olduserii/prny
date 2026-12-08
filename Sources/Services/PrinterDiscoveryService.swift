@@ -128,6 +128,13 @@ public actor PrinterDiscoveryService {
                 activeBrowsers.append(browser)
             }
 
+            // 0. Immediate Epson Wi-Fi Direct probe (192.168.223.1 — works even when mDNS/broadcast is absent).
+            let wifiDirectTask = Task.detached(priority: .userInitiated) {
+                if let directDevice = await Self.probeWiFiDirectPrinter(timeoutSeconds: 2.0) {
+                    streamBox.yield(directDevice)
+                }
+            }
+
             // 2. Launch Epson proprietary UDP 3289 broadcast probes (twice for reliability on busy Wi-Fi routers).
             let udpTask = Task.detached(priority: .userInitiated) {
                 let firstWave = Self.performEpsonUDPBroadcastScan(listenDuration: 2.0)
@@ -145,6 +152,7 @@ public actor PrinterDiscoveryService {
             }
 
             continuation.onTermination = { @Sendable _ in
+                wifiDirectTask.cancel()
                 udpTask.cancel()
                 Task {
                     await self.stopBrowsers()
@@ -180,6 +188,31 @@ public actor PrinterDiscoveryService {
         )
     }
 
+    /// Probes the standard Epson Wi-Fi Direct gateway (`192.168.223.1`) on ports 9100, 631, and 80.
+    /// Returns a ready-to-use `PrinterDevice` if the iPhone is currently joined to the printer's Wi-Fi Direct AP.
+    public static func probeWiFiDirectPrinter(
+        ipAddress: String = WiFiDirectService.defaultEpsonIP,
+        timeoutSeconds: Double = 2.0
+    ) async -> PrinterDevice? {
+        let reachability = await testReachability(ipAddress: ipAddress, timeoutSeconds: timeoutSeconds)
+        guard reachability.isPrintable else {
+            return nil
+        }
+
+        return PrinterDevice(
+            id: ipAddress,
+            name: "Epson EcoTank L3250 (Wi-Fi Direct)",
+            model: "EPSON L3250 Series",
+            ipAddress: ipAddress,
+            ippPort: 631,
+            rawPort: 9100,
+            httpPort: 80,
+            ippResourcePath: "/ipp/print",
+            discoverySource: .wifiDirect,
+            lastSeen: Date()
+        )
+    }
+
     // MARK: - Bonjour Resolution
 
     private struct ResolvedHostPort: Sendable {
@@ -194,14 +227,21 @@ public actor PrinterDiscoveryService {
         txtRecord: [String: String]
     ) async -> PrinterDevice? {
         let endpoint = NWEndpoint.service(name: serviceName, type: serviceType, domain: domain, interface: nil)
-        let connBox = SendableNWConnectionBox(NWConnection(to: endpoint, using: .tcp))
+        let params = NWParameters.tcp
+        params.requiredInterfaceType = .wifi
+        let connBox = SendableNWConnectionBox(NWConnection(to: endpoint, using: params))
         let queue = DispatchQueue(label: "com.ecoprint.l3250.resolve.\(UUID().uuidString)")
 
         let resolvedHostPort: ResolvedHostPort? = await withCheckedContinuation { continuation in
             let box = OneShotContinuation<ResolvedHostPort?>(continuation)
 
             let timeoutTask = Task {
-                try? await Task.sleep(for: .seconds(2.5))
+                do {
+                    try await Task.sleep(for: .seconds(2.5))
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled else { return }
                 connBox.cancel()
                 box.resume(returning: nil)
             }
@@ -467,14 +507,21 @@ public actor PrinterDiscoveryService {
             return PortProbeOutcome(isOpen: false, localNetworkDenied: false)
         }
 
-        let connBox = SendableNWConnectionBox(NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp))
+        let params = NWParameters.tcp
+        params.requiredInterfaceType = .wifi
+        let connBox = SendableNWConnectionBox(NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: params))
         let queue = DispatchQueue(label: "com.ecoprint.l3250.probe.\(port).\(UUID().uuidString)")
 
         return await withCheckedContinuation { continuation in
             let box = OneShotContinuation<PortProbeOutcome>(continuation)
 
             let timeoutTask = Task {
-                try? await Task.sleep(for: .milliseconds(Int(timeoutSeconds * 1000)))
+                do {
+                    try await Task.sleep(for: .milliseconds(Int(timeoutSeconds * 1000)))
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled else { return }
                 connBox.cancel()
                 box.resume(returning: PortProbeOutcome(isOpen: false, localNetworkDenied: false))
             }

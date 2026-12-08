@@ -124,13 +124,14 @@ public enum MediaType: String, Codable, Sendable, CaseIterable, Identifiable, Ha
         }
     }
 
+    /// Official Epson ESC/P-R MTID values.
     public var escprMediaTypeID: UInt8 {
         switch self {
-        case .plain: return 0x00
-        case .matte: return 0x02
-        case .glossy: return 0x01
-        case .semiGloss: return 0x03
-        case .envelope: return 0x04
+        case .plain: return 0      // PLAIN
+        case .matte: return 5      // MATTE
+        case .glossy: return 11    // PGPHOTO (Premium Glossy)
+        case .semiGloss: return 12 // PSPHOTO (Premium Semigloss)
+        case .envelope: return 25  // ENVELOPE
         }
     }
 }
