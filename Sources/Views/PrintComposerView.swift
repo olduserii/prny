@@ -153,11 +153,9 @@ public struct PrintComposerView: View {
             }
 
             VStack(spacing: 12) {
-                PhotosPicker(
-                    selection: $selectedPhotoItems,
-                    maxSelectionCount: 24,
-                    matching: .images
-                ) {
+                Button {
+                    showPhotoPicker = true
+                } label: {
                     sourceOptionRow(
                         title: "Фотографии из галереи",
                         subtitle: "Одиночная печать, пакетная или коллаж 2/4 фото на лист",

@@ -8,6 +8,7 @@ public struct PrinterDashboardView: View {
     public let onOpenComposerTab: () -> Void
 
     @State private var showDiscoverySheet: Bool = false
+    @State private var showPhotoPicker: Bool = false
     @State private var showFileImporter: Bool = false
     @State private var showDocumentScanner: Bool = false
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
@@ -57,6 +58,12 @@ public struct PrinterDashboardView: View {
                     .accessibilityLabel("Поиск принтера")
                 }
             }
+            .photosPicker(
+                isPresented: $showPhotoPicker,
+                selection: $selectedPhotoItems,
+                maxSelectionCount: 24,
+                matching: .images
+            )
             .sheet(isPresented: $showDiscoverySheet) {
                 PrinterDiscoverySheet(printerManager: printerManager)
             }
@@ -268,11 +275,9 @@ public struct PrinterDashboardView: View {
                 .padding(.horizontal, 4)
 
             HStack(spacing: 12) {
-                PhotosPicker(
-                    selection: $selectedPhotoItems,
-                    maxSelectionCount: 24,
-                    matching: .images
-                ) {
+                Button {
+                    showPhotoPicker = true
+                } label: {
                     quickActionCardContent(
                         title: "Фотографии",
                         subtitle: "1, 2 или 4 на лист",

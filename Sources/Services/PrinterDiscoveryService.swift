@@ -3,7 +3,7 @@ import Foundation
 import Network
 
 /// Thread-safe single-shot wrapper around CheckedContinuation for Network.framework callbacks under Swift 6 strict concurrency.
-public final class OneShotContinuation<Value>: @unchecked Sendable {
+public final class OneShotContinuation<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Value, Never>?
 
@@ -20,20 +20,21 @@ public final class OneShotContinuation<Value>: @unchecked Sendable {
     }
 }
 
-public final class OneShotThrowingContinuation<Value>: @unchecked Sendable {
+/// Thread-safe single-shot wrapper around throwing Void CheckedContinuation under Swift 6 strict concurrency.
+public final class OneShotVoidThrowingContinuation: @unchecked Sendable {
     private let lock = NSLock()
-    private var continuation: CheckedContinuation<Value, Error>?
+    private var continuation: CheckedContinuation<Void, Error>?
 
-    public init(_ continuation: CheckedContinuation<Value, Error>) {
+    public init(_ continuation: CheckedContinuation<Void, Error>) {
         self.continuation = continuation
     }
 
-    public func resume(returning value: Value) {
+    public func resume() {
         lock.lock()
         let current = continuation
         continuation = nil
         lock.unlock()
-        current?.resume(returning: value)
+        current?.resume()
     }
 
     public func resume(throwing error: Error) {

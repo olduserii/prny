@@ -189,7 +189,7 @@ public actor ESCPREngine {
 
     private func connect(connBox: SendableNWConnectionBox, timeoutSeconds: Double) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            let box = OneShotThrowingContinuation<Void>(continuation)
+            let box = OneShotVoidThrowingContinuation(continuation)
 
             let timeoutTask = Task {
                 try? await Task.sleep(for: .milliseconds(Int(timeoutSeconds * 1000)))
@@ -201,7 +201,7 @@ public actor ESCPREngine {
                 switch state {
                 case .ready:
                     timeoutTask.cancel()
-                    box.resume(returning: ())
+                    box.resume()
                 case .failed(let error):
                     timeoutTask.cancel()
                     box.resume(throwing: ESCPRError.connectionFailed(error.localizedDescription))
@@ -219,12 +219,12 @@ public actor ESCPREngine {
 
     private func sendChunk(_ data: Data, over connBox: SendableNWConnectionBox) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            let box = OneShotThrowingContinuation<Void>(continuation)
+            let box = OneShotVoidThrowingContinuation(continuation)
             connBox.connection.send(content: data, completion: .contentProcessed { error in
                 if let error {
                     box.resume(throwing: ESCPRError.sendFailed(error.localizedDescription))
                 } else {
-                    box.resume(returning: ())
+                    box.resume()
                 }
             })
         }
