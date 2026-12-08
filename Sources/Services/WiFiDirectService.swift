@@ -61,7 +61,7 @@ public enum WiFiDirectService {
 
                 let nsError = error as NSError
                 if nsError.domain == NEHotspotConfigurationErrorDomain,
-                   let code = NEHotspotConfigurationError.Code(rawValue: nsError.code) {
+                   let code = NEHotspotConfigurationError(rawValue: nsError.code) {
                     switch code {
                     case .alreadyAssociated:
                         box.resume(returning: .alreadyAssociated)
